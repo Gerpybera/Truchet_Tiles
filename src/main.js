@@ -424,10 +424,11 @@ function drawMenuFrame(timestamp = performance.now()) {
       // Fade opacity from 1 to 0
       highlightOpacity = Math.max(0, 1 - waveProgress);
 
-      // Fade in background audio volume from 0 to 0.3
+      // Fade in background audio volume to 0.3, never decreasing
+      // from whatever soft level it was already playing at.
       if (backgroundNoise) {
         backgroundNoise.volume = Math.max(
-          0,
+          backgroundNoise.volume,
           0.3 * Math.min(1, waveProgress * 1.5),
         );
       }
@@ -459,6 +460,23 @@ function drawMenuFrame(timestamp = performance.now()) {
     requestAnimationFrame(drawMenuFrame);
   }
 }
+
+// Start background noise on the very first user interaction (before the start
+// button is clicked) so there is ambient sound in the menu.
+const startMenuNoise = () => {
+  if (!backgroundNoise) return;
+  if (backgroundNoise.paused) {
+    backgroundNoise.volume = 0.08;
+    backgroundNoise.play().catch(() => {
+      /* autoplay still blocked, ignore */
+    });
+  }
+};
+
+document.addEventListener("pointerdown", function onFirstInteraction() {
+  startMenuNoise();
+  document.removeEventListener("pointerdown", onFirstInteraction);
+});
 
 hitboxStart.addEventListener("click", async () => {
   await preloadPromise;
@@ -592,7 +610,7 @@ function draw(timestamp = performance.now()) {
 
   // Draw particle heads that are on underlay edges
   for (let i = 0; i < particles.length; i += 1) {
-    if (particles[i]?.activeEdge?.type === 3) {
+    if (particles[i]?.activeEdge?.type === 3 && particles[i].isAlive) {
       ctx.save();
       drawLightGlow(particles[i].x, particles[i].y, particleSize * 2);
       ctx.restore();
@@ -609,7 +627,7 @@ function draw(timestamp = performance.now()) {
 
   // Draw particle heads that are on overlay edges
   for (let i = 0; i < particles.length; i += 1) {
-    if (particles[i]?.activeEdge?.type !== 3) {
+    if (particles[i]?.activeEdge?.type !== 3 && particles[i].isAlive) {
       ctx.save();
       drawLightGlow(particles[i].x, particles[i].y, particleSize * 2);
       ctx.restore();

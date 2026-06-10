@@ -30,6 +30,10 @@ export default class Particles {
     this.x = 0;
     this.y = 0;
     this.isAlive = true;
+    this.isDying = false;
+    this.dyingVx = 0;
+    this.dyingVy = 0;
+    this.dyingFrames = 0;
 
     this.turnSound = new Sound("turn.mp3", {
       volumeVariationRange: [0.02, 0.05],
@@ -667,6 +671,24 @@ export default class Particles {
       if (!nextNode) {
         const currentGraphNode = this.getCurrentGraphNode();
         if (currentGraphNode?.isBoundary) {
+          // Derive direction from the last two trail points so the extrapolation
+          // follows the actual curve tangent instead of the straight node-to-node line.
+          let dx, dy;
+          if (this.trail.length >= 2) {
+            const tail = this.trail[this.trail.length - 1];
+            const prev = this.trail[this.trail.length - 2];
+            dx = tail.x - prev.x;
+            dy = tail.y - prev.y;
+          } else {
+            dx =
+              this.currentNode.x - (this.previousNode?.x ?? this.currentNode.x);
+            dy =
+              this.currentNode.y - (this.previousNode?.y ?? this.currentNode.y);
+          }
+          const len = Math.hypot(dx, dy) || 1;
+          this.dyingVx = (dx / len) * this.speed;
+          this.dyingVy = (dy / len) * this.speed;
+          this.isDying = true;
           this.isAlive = false;
           if (typeof this.onComplete === "function") {
             this.onComplete(this);
@@ -834,10 +856,23 @@ export default class Particles {
   }
 
   update() {
+    if (this.isDying) {
+      // Extrapolate position in the last known direction so the trail slides
+      // off the screen rather than vanishing instantly.
+      this.x += this.dyingVx;
+      this.y += this.dyingVy;
+      this.recordTrailPoint(this.x, this.y);
+      this.dyingFrames += 1;
+      // Keep alive until the visible trail window has fully cycled through
+      // to the off-screen extrapolated points.
+      return this.dyingFrames <= this.trailVisibleSegments;
+    }
+
     if (!this.isAlive) return false;
 
     this.moveTowardTarget();
-    return this.isAlive;
+    // isDying may have just been set inside moveTowardTarget; if so keep alive
+    return this.isAlive || this.isDying;
   }
   getMouseDistance(mouseX, mouseY) {
     return Math.hypot(this.x - mouseX, this.y - mouseY);

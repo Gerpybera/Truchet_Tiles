@@ -8,7 +8,12 @@ const AmbientSoundEngine = (() => {
   let ctx = null;
   let reverbBuffer = null;
   let masterGain = null;
+  let sharedConvolver = null;
+  let sharedReverbGain = null;
+  let sharedDryBus = null;
   const READY = { value: false };
+  const MAX_POLYPHONY = 6; // max simultaneous notes before skipping
+  let activeNoteCount = 0;
 
   // Track currently playing notes to avoid unison
   // Map: noteIndex -> { count, lastPlayTime }
@@ -53,7 +58,17 @@ const AmbientSoundEngine = (() => {
     masterGain.connect(ctx.destination);
 
     // Reverb (ConvolverNode avec impulse response synthétique)
+    // Created once and shared by all notes to avoid CPU explosion.
     reverbBuffer = createReverbBuffer(ctx, 3.5, 3.2);
+    sharedConvolver = ctx.createConvolver();
+    sharedConvolver.buffer = reverbBuffer;
+    sharedReverbGain = ctx.createGain();
+    sharedReverbGain.gain.value = 0.75; // default reverbMix
+    sharedDryBus = ctx.createGain();
+    sharedDryBus.gain.value = 0.55; // default dry (1 - reverbMix*0.6)
+    sharedConvolver.connect(sharedReverbGain);
+    sharedReverbGain.connect(masterGain);
+    sharedDryBus.connect(masterGain);
 
     READY.value = true;
     return ctx.state === "suspended" ? ctx.resume() : Promise.resolve();
@@ -72,12 +87,10 @@ const AmbientSoundEngine = (() => {
 
     if (ctx.state === "suspended") ctx.resume();
 
-    const {
-      volume = 0.35,
-      duration = 2.2,
-      reverbMix = 0.75,
-      octaveOffset = 0,
-    } = options;
+    // Hard polyphony cap — skip this note if too many are already sounding.
+    if (activeNoteCount >= MAX_POLYPHONY) return;
+
+    const { volume = 0.35, duration = 2.2, octaveOffset = 0 } = options;
 
     const now = ctx.currentTime;
     const baseFreq =
@@ -120,25 +133,17 @@ const AmbientSoundEngine = (() => {
     const subGain = ctx.createGain();
     subGain.gain.value = 0.3;
 
-    // Reverb (ConvolverNode)
-    const convolver = ctx.createConvolver();
-    convolver.buffer = reverbBuffer;
-    const reverbGainNode = ctx.createGain();
-    reverbGainNode.gain.value = reverbMix;
-    const dryGainNode = ctx.createGain();
-    dryGainNode.gain.value = 1 - reverbMix * 0.6;
-
+    // Route through shared reverb bus instead of creating per-note convolver
     // Connexions
     osc1.connect(gainEnv);
     osc2.connect(subGain);
     subGain.connect(gainEnv);
 
-    gainEnv.connect(dryGainNode);
-    gainEnv.connect(convolver);
-    convolver.connect(reverbGainNode);
+    gainEnv.connect(sharedDryBus);
+    gainEnv.connect(sharedConvolver);
 
-    dryGainNode.connect(masterGain);
-    reverbGainNode.connect(masterGain);
+    // Track polyphony
+    activeNoteCount += 1;
 
     // Démarrage et arrêt propre
     osc1.start(now);
@@ -147,6 +152,14 @@ const AmbientSoundEngine = (() => {
     osc1.stop(now + duration + 0.1);
     osc2.stop(now + duration + 0.1);
     lfo.stop(now + duration + 0.1);
+
+    // Release polyphony slot when note finishes
+    setTimeout(
+      () => {
+        activeNoteCount = Math.max(0, activeNoteCount - 1);
+      },
+      (duration + 0.2) * 1000,
+    );
 
     // Track note playback if noteIndex is defined
     if (noteIndex !== undefined) {
